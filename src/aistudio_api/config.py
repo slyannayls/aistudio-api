@@ -209,7 +209,8 @@ def discover_proxy_url() -> str | None:
 
     # 尝试自动探测本地代理（Clash / Clash Verge / v2rayN / sing-box 等常用端口）
     import socket
-    import urllib.request
+
+    import httpx
 
     for port in (7890, 7897, 10808, 10809, 2080):
         try:
@@ -223,15 +224,9 @@ def discover_proxy_url() -> str | None:
         # 但随即重置，挂上它会让所有上游请求失败。实际走一次代理验证。
         candidate = f"http://127.0.0.1:{port}"
         try:
-            handler = urllib.request.ProxyHandler(
-                {"http": candidate, "https": candidate}
-            )
-            opener = urllib.request.build_opener(handler)
-            req = urllib.request.Request(
-                "https://www.google.com/generate_204", method="HEAD"
-            )
-            with opener.open(req, timeout=2.5) as resp:
-                if resp.status in (204, 200):
+            with httpx.Client(proxy=candidate, timeout=2.5, trust_env=False) as client:
+                resp = client.head("https://www.google.com/generate_204")
+                if resp.status_code in (204, 200):
                     return candidate
         except Exception:
             continue

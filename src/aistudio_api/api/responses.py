@@ -47,16 +47,28 @@ def to_gemini_usage_metadata(
     completion_tokens = _coerce_usage_int(usage.get("completion_tokens"))
     if completion_tokens == 0:
         completion_tokens = visible_tokens + reasoning_tokens
+    raw_visible = completion_details.get("visible_tokens")
+    has_visible = (
+        (
+            isinstance(raw_visible, int)
+            and not isinstance(raw_visible, bool)
+            and raw_visible >= 0
+        )
+        or (
+            isinstance(raw_visible, float)
+            and raw_visible.is_integer()
+            and raw_visible >= 0
+        )
+        or (isinstance(raw_visible, str) and raw_visible.strip().isdigit())
+    )
     candidates_tokens = (
-        visible_tokens if completion_details else completion_tokens
+        visible_tokens if has_visible else max(0, completion_tokens - reasoning_tokens)
     )
     # Gemini 语义：candidatesTokenCount 只统计可见输出，思考 token 单独计入
     # thoughtsTokenCount，且 totalTokenCount = prompt + candidates + thoughts。
     prompt_tokens = _coerce_usage_int(usage.get("prompt_tokens"))
     total_tokens = _coerce_usage_int(usage.get("total_tokens"))
-    if total_tokens == 0 and (
-        prompt_tokens or candidates_tokens or reasoning_tokens
-    ):
+    if total_tokens == 0 and (prompt_tokens or candidates_tokens or reasoning_tokens):
         total_tokens = prompt_tokens + candidates_tokens + reasoning_tokens
     raw_cached = usage.get("cached_tokens")
     cached_tokens = (

@@ -31,6 +31,7 @@ from aistudio_api.infrastructure.account.cookie_parser import (
 from aistudio_api.infrastructure.gateway.headers import (
     merge_header_case_insensitive,
 )
+from aistudio_api.infrastructure.gateway.wire_spec import TopLevelIndex
 from aistudio_api.infrastructure.utils.logger import get_logger
 from aistudio_api.infrastructure.waa.daemon import (
     LocalSignerProcess,
@@ -270,7 +271,7 @@ def _extract_proof_from_body(url: str, body: str) -> str:
         return ""
     proof_idx: int | None = None
     if url.endswith("/GenerateContent"):
-        proof_idx = 3
+        proof_idx = TopLevelIndex.SNAPSHOT
     elif url.endswith(("/CreateDecision", "/GenerateImage")):
         proof_idx = 2
     elif url.endswith(

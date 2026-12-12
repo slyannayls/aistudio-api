@@ -1241,10 +1241,13 @@ func main() {
 		return
 	}
 
-	effectiveProxy := strings.TrimSpace(*proxyURL)
-	if effectiveProxy == "" {
-		effectiveProxy = discoverProxy()
-	}
+	proxyExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "proxy" {
+			proxyExplicit = true
+		}
+	})
+	effectiveProxy := resolveStartupProxy(*proxyURL, proxyExplicit, discoverProxy)
 
 	pool := NewWorkerPool(*stateDir, effectiveProxy, *locale, *timezone)
 	defer pool.CloseAll()

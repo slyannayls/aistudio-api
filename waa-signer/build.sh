@@ -147,7 +147,7 @@ detect_proxy() {
   local p
   for p in 7890 7897 10808 10809 2080; do
     # 端口开着不代表代理可用，再实际验证一次，避免挂上死代理
-    if tcp_port_open "127.0.0.1" "$p" && curl -s -f -x "http://127.0.0.1:$p" --connect-timeout 2 --max-time 3 https://dl.google.com >/dev/null 2>&1; then
+    if tcp_port_open "127.0.0.1" "$p" && curl -s -f --noproxy '' -x "http://127.0.0.1:$p" --connect-timeout 2 --max-time 3 https://dl.google.com >/dev/null 2>&1; then
       printf 'http://127.0.0.1:%s' "$p"
       return
     fi
@@ -155,6 +155,10 @@ detect_proxy() {
 }
 
 PROXY="$(detect_proxy)"
+if [ "$EXPLICIT_PROXY" = "none" ] || [ "$EXPLICIT_PROXY" = "direct" ]; then
+  # Explicit direct mode must also apply to curl and Go subprocesses.
+  unset AISTUDIO_PROXY HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
+fi
 if [ -n "$PROXY" ]; then
   log "使用代理: $PROXY"
   export HTTPS_PROXY="${HTTPS_PROXY:-$PROXY}"

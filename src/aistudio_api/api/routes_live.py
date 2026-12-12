@@ -14,8 +14,9 @@ import secrets
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 
+from aistudio_api.api.dependencies import require_api_key
 from aistudio_api.api.state import runtime_state
 from aistudio_api.application.account_orchestrator import ensure_active_account
 from aistudio_api.config import settings
@@ -36,14 +37,16 @@ WEBCHANNEL_BIDI_URL = (
 
 
 def _check_ws_api_key(ws: WebSocket) -> bool:
-    if not settings.api_keys:
-        return True
-    key = (
-        ws.query_params.get("key")
-        or ws.headers.get("x-goog-api-key")
-        or ws.headers.get("authorization", "").removeprefix("Bearer ").strip()
-    )
-    return bool(key and key in settings.api_keys)
+    """Reuse HTTP API keys, token precedence and timing-safe admin checks."""
+    # HTTP auth only reads the request metadata; never consume WebSocket frames.
+    scope = dict(ws.scope, type="http", method="GET")
+    try:
+        require_api_key(Request(scope))
+    except HTTPException as exc:
+        if exc.status_code != 401:
+            raise
+        return False
+    return True
 
 
 def _parse_webchannel_frames(buf: str) -> tuple[list[object], str]:

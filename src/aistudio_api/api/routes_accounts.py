@@ -857,7 +857,11 @@ async def import_bundle(
     import secrets
     from pathlib import Path
 
-    from aistudio_api.infrastructure.account.cookie_parser import parse_cookie_string
+    from aistudio_api.infrastructure.account.cookie_parser import (
+        compute_session_anchor,
+        parse_cookie_string,
+        parse_raw_cookies,
+    )
 
     items_to_import: list[dict[str, object]] = []
 
@@ -978,23 +982,33 @@ async def import_bundle(
             probed = []
         if len(probed) > 1:
             base_name = str(seed.get("name") or "Google Account")
-            items_to_import = [
-                {
-                    "name": f"{base_name} (u/{p['auth_user']})",
-                    "email": p.get("email"),
-                    "cookies": seed.get("cookies"),
-                    "auth_user": p["auth_user"],
-                    "tier": p.get("tier") or "Free",
-                }
-                for p in probed
-            ]
+            seed_auth_user = str(
+                seed.get("auth_user") or seed.get("authUser") or "0"
+            )
+            seed_tier = seed.get("tier") or seed.get("g1Tier")
+            items_to_import = []
+            for p in probed:
+                auth_user = str(p["auth_user"])
+                is_seed = auth_user == seed_auth_user
+                items_to_import.append(
+                    {
+                        "name": f"{base_name} (u/{auth_user})",
+                        "email": (seed.get("email") if is_seed else None)
+                        or p.get("email"),
+                        "cookies": seed.get("cookies"),
+                        "auth_user": auth_user,
+                        "tier": (seed_tier if is_seed else None)
+                        or p.get("tier")
+                        or "Free",
+                    }
+                )
             log.info("导入时递归探活到 %d 个子账号", len(probed))
 
     had_active_account = account_service.get_active_account() is not None
     imported_accounts: list[AccountResponse] = []
-    # 同一次导入的所有条目都来自同一份浏览器 cookie，必须共用同一个 cookie_id，
-    # 否则 u/0..u/N 会被拆成多个「凭据组」，兄弟账号同步与整组删除都会失效。
-    cid = f"cookie_{secrets.token_hex(4)}"
+    # 仅同会话的 u/N 共享组；不同来源或无可靠锚点的条目必须隔离。
+    # 映射仅限本次导入，重新导入仍分配新代际，拒绝旧异步结果回写。
+    cookie_ids_by_anchor: dict[str, str] = {}
     for idx, item in enumerate(items_to_import):
         raw_cookie_str = str(item.get("cookies") or "")
         if not raw_cookie_str:
@@ -1002,6 +1016,13 @@ async def import_bundle(
         storage_state = parse_cookie_string(raw_cookie_str)
         if not storage_state.get("cookies"):
             continue
+
+        anchor = compute_session_anchor(parse_raw_cookies(storage_state))
+        cid = cookie_ids_by_anchor.get(anchor) if anchor else None
+        if cid is None:
+            cid = f"cookie_{secrets.token_hex(4)}"
+            if anchor:
+                cookie_ids_by_anchor[anchor] = cid
 
         acc_name = str(item.get("name") or f"Account {idx + 1}")
         acc_email = str(item["email"]) if item.get("email") else None
