@@ -14,7 +14,7 @@ from fastapi import HTTPException, Request
 
 from aistudio_api.api import dependencies, routes_live
 from aistudio_api.config import settings
-from aistudio_api.infrastructure.gateway.model_defaults import (
+from aistudio_api.infrastructure.config import (
     get_configured_api_keys,
     invalidate_config_cache,
 )
