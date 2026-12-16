@@ -12,7 +12,11 @@ from zoneinfo import ZoneInfo
 
 from aistudio_api.config import resolve_rotator_state_file, settings
 from aistudio_api.domain.errors import QuotaErrorInfo
-from aistudio_api.infrastructure.gateway.model_defaults import normalize_model_name
+from aistudio_api.infrastructure.config import (
+    get_configured_rotator_settings,
+    normalize_model_name,
+    resolve_tier_quota_limits,
+)
 from aistudio_api.infrastructure.utils.common import atomic_write_json
 from aistudio_api.infrastructure.utils.logger import get_logger
 
@@ -87,6 +91,7 @@ class AccountModelDailyStats:
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
+
     @classmethod
     def from_dict(cls, data: dict[str, object]) -> AccountModelDailyStats:
         def _as_int(v: object) -> int:
@@ -125,6 +130,7 @@ class AccountModelDailyStats:
             if data.get("last_limit_retry_after") is not None
             else None,
         )
+
 
 @dataclass
 class AccountStats:
@@ -249,6 +255,7 @@ class AccountStats:
                     return False
 
         return True
+
     def get_cooldown_remaining(self, model: str | None = None) -> float:
         """获取距离配额刷新的剩余秒数。"""
         now = time.time()
@@ -275,6 +282,7 @@ class AccountStats:
             ),
             default=0.0,
         )
+
     def record_success(
         self, model: str | None = None, usage: dict[str, object] | None = None
     ) -> None:
@@ -332,9 +340,7 @@ class AccountStats:
         cooldown_seconds = get_seconds_until_pacific_midnight()
 
         target_key = (
-            "general"
-            if (quota_info is not None and quota_info.is_global)
-            else model
+            "general" if (quota_info is not None and quota_info.is_global) else model
         )
         m_stats = self.get_model_daily(target_key)
         m_stats.requests += 1
@@ -349,7 +355,9 @@ class AccountStats:
                 m_stats.last_limit_unit = quota_info.unit
             if quota_info.dimension and quota_info.dimension != "unknown":
                 m_stats.last_limit_dimension = quota_info.dimension
-            reason_text = (quota_info.description or quota_info.raw_message or "").strip()
+            reason_text = (
+                quota_info.description or quota_info.raw_message or ""
+            ).strip()
             if reason_text:
                 m_stats.last_limit_reason = reason_text[:240]
             if (
@@ -357,10 +365,6 @@ class AccountStats:
                 and quota_info.retry_after_seconds > 0
             ):
                 m_stats.last_limit_retry_after = quota_info.retry_after_seconds
-
-        from aistudio_api.infrastructure.gateway.model_defaults import (
-            get_configured_rotator_settings,
-        )
 
         rot_cfg = get_configured_rotator_settings()
         cooldowns = rot_cfg["cooldowns"]
@@ -392,11 +396,11 @@ class AccountStats:
             effective_cooldown = max(1.0, cooldown_seconds)
         elif quota_info is not None and quota_info.unit == "minute":
             raw_retry = (
-                (explicit_retry + 0.5)
-                if explicit_retry is not None
-                else cd_short
+                (explicit_retry + 0.5) if explicit_retry is not None else cd_short
             )
-            effective_cooldown = min(max(1.0, raw_retry), 120.0, max(1.0, cooldown_seconds))
+            effective_cooldown = min(
+                max(1.0, raw_retry), 120.0, max(1.0, cooldown_seconds)
+            )
         elif quota_info is not None and quota_info.unit == "zero":
             effective_cooldown = min(max(60.0, cd_drip_ext), max(1.0, cooldown_seconds))
         elif quota_info is not None and quota_info.unit == "unknown":
@@ -420,6 +424,7 @@ class AccountStats:
                 cooldown_duration = cd_drip
             effective_cooldown = min(cooldown_duration, max(1.0, cooldown_seconds))
         m_stats.cooldown_until = now + effective_cooldown
+
     def record_error(self, model: str | None = None) -> None:
         now = time.time()
         self.total_requests += 1
@@ -601,6 +606,7 @@ class AccountRotator:
         for account in self._store.list_accounts():
             if account.id not in self._stats:
                 self._stats[account.id] = AccountStats(account_id=account.id)
+
     def load_state(self) -> None:
         """从持久化文件恢复账号统计状态。"""
         if not settings.persist_rotator:
@@ -675,6 +681,7 @@ class AccountRotator:
 
     def get_observed_limits(self) -> dict[str, dict[str, object]]:
         return {k: dict(v) for k, v in self._observed_limits.items()}
+
     def get_account_stats(self, account_id: str) -> AccountStats | None:
         """获取指定账号的统计对象。"""
         stats = self._stats.get(account_id)
@@ -693,14 +700,48 @@ class AccountRotator:
         stats = self.get_account_stats(account_id)
         return bool(stats and stats.is_available(model))
 
+    @staticmethod
+    def build_model_quota_metrics(
+        tier: str,
+        model_key: str,
+        m_stats: AccountModelDailyStats,
+        now: float | None = None,
+    ) -> dict[str, object]:
+        """Compute normalized quota usage percentages and cooldown snapshot for one account+model."""
+        ts = now if now is not None else time.time()
+        limits = resolve_tier_quota_limits(tier, model_key)
+        quota = limits.daily_limit
+        token_quota = limits.daily_token_limit
+        req_pct = round((m_stats.requests / max(1, quota)) * 100, 1)
+        tok_pct = (
+            round((m_stats.total_tokens / token_quota) * 100, 1)
+            if token_quota and token_quota > 0
+            else 0.0
+        )
+        used_pct = max(req_pct, tok_pct)
+        rem_cd = (
+            max(0, int(m_stats.cooldown_until - ts))
+            if m_stats.cooldown_until > ts
+            else 0
+        )
+        return {
+            "configured_quota": quota,
+            "configured_token_quota": token_quota,
+            "quota_used_percent": used_pct,
+            "token_quota_used_percent": tok_pct,
+            "cooldown_remaining": rem_cd,
+            "cooldown_until": (
+                datetime.fromtimestamp(m_stats.cooldown_until, tz=UTC).isoformat()
+                if rem_cd > 0
+                else None
+            ),
+        }
+
     def get_all_stats(self) -> dict[str, dict[str, object]]:
         """获取所有账号的运行透视与配额状态。"""
-        from aistudio_api.infrastructure.gateway.model_defaults import (
-            resolve_tier_quota_limits,
-        )
-
         result: dict[str, dict[str, object]] = {}
         current_la = get_pacific_date_key()
+        now = time.time()
 
         for account in self._store.list_accounts():
             stats = self._stats.get(account.id, AccountStats(account_id=account.id))
@@ -715,21 +756,10 @@ class AccountRotator:
             for m_key, m_stats in stats.daily_models.items():
                 today_total_requests += m_stats.requests
                 today_total_tokens += m_stats.total_tokens
-                limits = resolve_tier_quota_limits(tier_str, m_key)
-                quota = limits.daily_limit
-                token_quota = limits.daily_token_limit
-                req_pct = round((m_stats.requests / max(1, quota)) * 100, 1)
-                tok_pct = (
-                    round((m_stats.total_tokens / token_quota) * 100, 1)
-                    if token_quota and token_quota > 0
-                    else 0.0
+                metrics = self.build_model_quota_metrics(
+                    tier_str, m_key, m_stats, now=now
                 )
-                used_pct = max(req_pct, tok_pct)
-                rem_cd = (
-                    max(0, int(m_stats.cooldown_until - time.time()))
-                    if m_stats.cooldown_until > time.time()
-                    else 0
-                )
+                rem_cd = int(str(metrics["cooldown_remaining"]))
                 if rem_cd > 0:
                     model_cooldowns_dict[m_key] = rem_cd
 
@@ -743,16 +773,7 @@ class AccountRotator:
                     "reasoning_tokens": m_stats.reasoning_tokens,
                     "cached_tokens": m_stats.cached_tokens,
                     "total_tokens": m_stats.total_tokens,
-                    "configured_quota": quota,
-                    "configured_token_quota": token_quota,
-                    "quota_used_percent": used_pct,
-                    "token_quota_used_percent": tok_pct,
-                    "cooldown_remaining": rem_cd,
-                    "cooldown_until": (
-                        datetime.fromtimestamp(m_stats.cooldown_until, tz=UTC).isoformat()
-                        if rem_cd > 0
-                        else None
-                    ),
+                    **metrics,
                     "drip_mode": m_stats.drip_mode,
                     "is_available": rem_cd == 0,
                     "last_limit_unit": m_stats.last_limit_unit,
@@ -885,10 +906,6 @@ class AccountRotator:
         current_account_id: str | None,
     ) -> float:
         """评估候选账号权重，综合考虑配额使用率、订阅层级、错误历史与空闲时间，选择成本最低的可用账号。"""
-        from aistudio_api.infrastructure.gateway.model_defaults import (
-            resolve_tier_quota_limits,
-        )
-
         limits = resolve_tier_quota_limits(account.tier, model)
         m_stats = stats.get_model_daily(model)
         req_today = m_stats.requests
@@ -902,10 +919,6 @@ class AccountRotator:
         )
         exhaustion_rate = max(req_exhaustion, tok_exhaustion)
         # 2. 调度配置与加权读取 (严格由 config.yaml 驱动，禁止硬编码与 fallback)
-        from aistudio_api.infrastructure.gateway.model_defaults import (
-            get_configured_rotator_settings,
-        )
-
         rot_cfg = get_configured_rotator_settings()
         raw_weights = rot_cfg["tier_weights"]
         if not isinstance(raw_weights, dict):
@@ -1004,10 +1017,6 @@ class AccountRotator:
                             return a
                 return candidates[0][0]
 
-            from aistudio_api.infrastructure.gateway.model_defaults import (
-                get_configured_rotator_settings,
-            )
-
             strategy = (
                 str(get_configured_rotator_settings().get("strategy") or "sticky")
                 .strip()
@@ -1084,6 +1093,7 @@ class AccountRotator:
             else "-",
         )
         self._schedule_debounced_save(0.5)
+
     def record_error(self, account_id: str, model: str | None = None) -> None:
         if account_id not in self._stats:
             self._stats[account_id] = AccountStats(account_id=account_id)

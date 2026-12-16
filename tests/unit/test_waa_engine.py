@@ -120,15 +120,25 @@ async def test_local_ipc_proof_signer_retries_on_pipe_error():
 
 @pytest.mark.asyncio
 async def test_waa_signer_facade():
-    """Verify WaaSigner delegates generate_snapshot to LocalIpcProofSigner."""
+    """Verify WaaSigner sends precomputed pagePrompt and digest without redundant wireContents."""
     fake_proc = MagicMock(spec=LocalSignerProcess)
     fake_proc.request = AsyncMock(
         return_value={"id": 1, "ok": True, "proof": "!facade_token", "poolState": "hot"}
     )
     signer = WaaSigner(process=fake_proc)
 
+    contents = [
+        AistudioContent(role="user", parts=[AistudioPart(text="first")]),
+        AistudioContent(
+            role="model",
+            parts=[
+                AistudioPart(text="thinking", thought=True),
+                AistudioPart(text="ping"),
+            ],
+        ),
+    ]
     token = await signer.generate_snapshot(
-        contents=[AistudioContent(role="user", parts=[AistudioPart(text="ping")])],
+        contents=contents,
         cookies={"SAPISID": "session_cookie"},
         auth_user="0",
         tier="Free",
@@ -136,6 +146,10 @@ async def test_waa_signer_facade():
     )
 
     assert token == "!facade_token"
+    _, params = fake_proc.request.call_args.args
+    assert params["pagePrompt"] == "ping"
+    assert params["digest"] == hashlib.sha256(b"first thinking ping").hexdigest()
+    assert "wireContents" not in params
     await signer.close()
 
 
@@ -308,6 +322,7 @@ async def test_local_signer_process_stream_request_and_ipc_transport(tmp_path):
     import base64
 
     from aistudio_api.infrastructure.gateway.transport import HTTPStreamTransport
+
     fake_bin = tmp_path / "waa-signer"
     fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
     fake_bin.chmod(0o755)

@@ -1,11 +1,11 @@
 from pathlib import Path
 
-from aistudio_api.infrastructure.gateway.model_defaults import (
+from aistudio_api.infrastructure.config import (
     invalidate_config_cache,
-    resolve_model_defaults,
     resolve_tier_quota_limits,
     validate_config_sections,
 )
+from aistudio_api.infrastructure.gateway.model_defaults import resolve_model_defaults
 from aistudio_api.infrastructure.gateway.model_discovery import ModelDiscoveryService
 from aistudio_api.infrastructure.gateway.wire_types import AistudioImageOutputMode
 
@@ -67,6 +67,37 @@ model_defaults:
     )
     assert defaults.generation_config_defaults["thinking_config"] == [9, None, None, 3]
     assert defaults.generation_config_defaults["media_resolution"] == 3
+
+
+def test_resolve_model_defaults_supports_xhigh_and_dynamic_thinking_budget(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        """
+model_defaults:
+  models:
+    gemini-4-hydrogen:
+      generation_config_defaults:
+        thinking_config:
+          level: XHIGH
+    gemini-4-neon:
+      generation_config_defaults:
+        thinking_config:
+          budget: -1
+"""
+    )
+
+    h_defaults = resolve_model_defaults(
+        "models/gemini-4-hydrogen", config_path=config_path
+    )
+    n_defaults = resolve_model_defaults("models/gemini-4-neon", config_path=config_path)
+
+    assert h_defaults.generation_config_defaults["thinking_config"] == [
+        1,
+        None,
+        None,
+        6,
+    ]
+    assert n_defaults.generation_config_defaults["thinking_config"] == [1, -1]
 
 
 def test_resolve_model_defaults_coerces_safety_settings(tmp_path):
@@ -425,7 +456,7 @@ def test_partial_rotator_config_deep_merges_defaults_without_key_error(
         AccountMeta,
         AccountStore,
     )
-    from aistudio_api.infrastructure.gateway.model_defaults import (
+    from aistudio_api.infrastructure.config import (
         get_configured_rotator_settings,
         invalidate_config_cache,
     )
