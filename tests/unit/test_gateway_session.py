@@ -221,13 +221,13 @@ async def test_streaming_gateway_raises_transport_error_instead_of_http_0():
         url="https://example.com",
         headers={},
         body="[]",
-        model="models/gemini-4-argon",
+        model="models/gemini-4-neon",
         snapshot="!snap",
     )
 
     with pytest.raises(TransportError, match="ReadTimeout"):
         async for _ in gateway.stream_chat(
-            request=prepared, model="models/gemini-4-argon"
+            request=prepared, model="models/gemini-4-neon"
         ):
             pass
 
@@ -238,7 +238,7 @@ async def test_transport_captures_set_cookie_and_updates_store(tmp_path):
     import httpx
 
     from aistudio_api.infrastructure.account.account_store import AccountStore
-    from aistudio_api.infrastructure.account.cookie_parser import (
+    from aistudio_api.infrastructure.account.credential_cache import (
         load_cookies_from_auth_file,
     )
     from aistudio_api.infrastructure.gateway.transport import HTTPStreamTransport

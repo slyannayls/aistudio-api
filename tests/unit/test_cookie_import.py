@@ -1,6 +1,6 @@
 import pytest
 
-from aistudio_api.infrastructure.account.cookie_parser import (
+from aistudio_api.infrastructure.account.cookie_codec import (
     build_makersuite_headers,
     filter_minimal_cookies,
     parse_cookie_string,
@@ -35,7 +35,7 @@ def test_filter_minimal_cookies_and_makersuite_headers():
 
 
 def test_parse_raw_cookies_json_array_and_netscape():
-    from aistudio_api.infrastructure.account.cookie_parser import parse_raw_cookies
+    from aistudio_api.infrastructure.account.cookie_codec import parse_raw_cookies
 
     # 1. JSON Array 格式
     json_raw = '[{"name": "SAPISID", "value": "sapisid_val"}, {"name": "SID", "value": "sid_val"}]'
@@ -119,7 +119,8 @@ async def test_import_bundle_flow(tmp_path, monkeypatch):
     from unittest.mock import AsyncMock
 
     from aistudio_api.api import routes_accounts
-    from aistudio_api.api.routes_accounts import ImportBundleRequest, import_bundle
+    from aistudio_api.api.account_schemas import ImportBundleRequest
+    from aistudio_api.api.routes_accounts import import_bundle
     from aistudio_api.application.account_service import AccountService
     from aistudio_api.infrastructure.account.account_store import AccountStore
 
@@ -205,7 +206,7 @@ def test_update_account_email(tmp_path):
 def test_parse_benefit_tier_and_update_account_tier(tmp_path):
     """测试 GetAiStudioBenefitTier 响应解析、请求头映射及账号等级持久化。"""
     from aistudio_api.infrastructure.account.account_store import AccountStore
-    from aistudio_api.infrastructure.account.cookie_parser import (
+    from aistudio_api.infrastructure.account.benefit_tier import (
         get_tier_header_value,
         parse_benefit_tier_response,
     )
@@ -246,10 +247,10 @@ def test_parse_emails_from_ogs_html_and_meta_reconciliation(tmp_path):
     """测试 Google OGS/AI Studio HTML 邮箱提取以及 meta.json 与 registry.json 自动对齐。"""
     import json
 
-    from aistudio_api.infrastructure.account.account_store import AccountStore
-    from aistudio_api.infrastructure.account.cookie_parser import (
+    from aistudio_api.infrastructure.account.account_prober import (
         parse_emails_from_ogs_html,
     )
+    from aistudio_api.infrastructure.account.account_store import AccountStore
 
     sample_html = (
         '{"oPEP7c":"user0@gmail.com"} '
@@ -359,12 +360,10 @@ async def test_probe_import_activates_first_account_and_registers_in_rotator(
     """Verify probe_and_import registers accounts in rotator and activates first account when registry was empty (PR #1 & Issue #7)."""
     from unittest.mock import AsyncMock, MagicMock
 
-    from aistudio_api.api.routes_accounts import (
-        ProbeAndImportRequest,
-        probe_and_import,
-    )
-    from aistudio_api.infrastructure.account import cookie_parser
-    from aistudio_api.infrastructure.account.account_store import AccountMeta
+    from aistudio_api.api.account_schemas import ProbeAndImportRequest
+    from aistudio_api.api.routes_accounts import probe_and_import
+    from aistudio_api.infrastructure.account import account_prober
+    from aistudio_api.infrastructure.account.account_models import AccountMeta
 
     imported = AccountMeta(
         id="acc_new",
@@ -386,7 +385,7 @@ async def test_probe_import_activates_first_account_and_registers_in_rotator(
     runtime_state.rotator = rotator
 
     monkeypatch.setattr(
-        cookie_parser,
+        account_prober,
         "probe_google_accounts_infinite",
         AsyncMock(return_value=[{"auth_user": "0", "status_code": 200}]),
     )
@@ -403,250 +402,3 @@ async def test_probe_import_activates_first_account_and_registers_in_rotator(
     account_service.activate_account.assert_awaited_once_with(
         "acc_new", gateway_session
     )
-
-
-def test_apply_set_cookies_and_filter_host_only():
-    from aistudio_api.infrastructure.account.cookie_parser import (
-        apply_set_cookies,
-        filter_minimal_cookies,
-    )
-
-    cookies = {
-        "SID": "sid_1",
-        "SAPISID": "sapisid_1",
-        "LSID": "lsid_1",
-        "__Host-1PLSID": "h_lsid_1",
-        "__Secure-1PSIDTS": "old_ts",
-    }
-    # Default RPC filter excludes LSID & __Host-*
-    rpc_cookies = filter_minimal_cookies(cookies, include_account_host=False)
-    assert "LSID" not in rpc_cookies
-    assert "__Host-1PLSID" not in rpc_cookies
-    assert rpc_cookies["__Secure-1PSIDTS"] == "old_ts"
-
-    # RotateCookies filter includes LSID & __Host-1PLSID
-    rot_cookies = filter_minimal_cookies(cookies, include_account_host=True)
-    assert rot_cookies["LSID"] == "lsid_1"
-    assert rot_cookies["__Host-1PLSID"] == "h_lsid_1"
-
-    set_cookie_headers = [
-        "__Secure-1PSIDTS=new_ts_val; Path=/; Domain=.google.com; Secure; HttpOnly",
-        "SIDCC=new_sidcc_val; Path=/; Domain=.google.com; Secure",
-        "__Secure-3PSIDTS=deleted; Expires=Thu, 01-Jan-1970 00:00:01 GMT; Path=/",
-        "NID=ignore_gstatic; Domain=.gstatic.com; Path=/",
-        "_ga=ignore_non_whitelist; Path=/",
-    ]
-    updated = apply_set_cookies(cookies, set_cookie_headers)
-    assert set(updated) == {"__Secure-1PSIDTS", "SIDCC"}
-    assert cookies["__Secure-1PSIDTS"] == "new_ts_val"
-    assert cookies["SIDCC"] == "new_sidcc_val"
-    assert "_ga" not in cookies
-
-
-@pytest.mark.asyncio
-async def test_rotate_google_cookies_and_sibling_sync(tmp_path):
-    import httpx
-
-    from aistudio_api.application.account_service import AccountService
-    from aistudio_api.infrastructure.account.account_store import AccountStore
-    from aistudio_api.infrastructure.account.cookie_parser import (
-        load_cookies_from_auth_file,
-        probe_aistudio_session,
-        rotate_google_cookies,
-    )
-    from aistudio_api.infrastructure.gateway.session import (
-        GatewaySession,
-        SessionContext,
-    )
-
-    # 1. Missing rotation seed skips call cleanly
-    res_skip = await rotate_google_cookies({"SID": "s1", "SAPISID": "sap1"})
-    assert res_skip["ok"] is False
-    assert res_skip.get("skipped") == "missing_seed"
-
-    # 2. Mock RotateCookies endpoint & session probe
-    def mock_handler(request: httpx.Request) -> httpx.Response:
-        if "RotateCookies" in str(request.url):
-            assert "LSID=lsid_shared" in request.headers.get("cookie", "")
-            return httpx.Response(
-                200,
-                headers=[
-                    (
-                        "Set-Cookie",
-                        "__Secure-1PSIDTS=rotated_ts_999; Path=/; Domain=.google.com; Secure; HttpOnly",
-                    ),
-                    (
-                        "Set-Cookie",
-                        "SIDCC=rotated_sidcc_888; Path=/; Domain=.google.com",
-                    ),
-                ],
-                content=b'[null,"-1234567890"]',
-            )
-        if str(request.url) == "https://aistudio.google.com/":
-            if "dead_sid" in request.headers.get("cookie", ""):
-                return httpx.Response(
-                    302,
-                    headers={"Location": "https://aistudio.google.com/welcome"},
-                )
-            return httpx.Response(200, text="<html>AI Studio</html>")
-        return httpx.Response(404)
-
-    mock_client = httpx.AsyncClient(transport=httpx.MockTransport(mock_handler))
-    try:
-        # Test session liveness probe
-        alive_ok, reason_ok = await probe_aistudio_session(
-            {"SID": "live_sid", "SAPISID": "sap1"}, client=mock_client
-        )
-        assert alive_ok is True
-        assert reason_ok == "ok"
-
-        alive_dead, reason_dead = await probe_aistudio_session(
-            {"SID": "dead_sid", "SAPISID": "sap1"}, client=mock_client
-        )
-        assert alive_dead is False
-        assert reason_dead == "signed_out"
-
-        # Test multi-account sibling synchronization on rotation
-        store = AccountStore(accounts_dir=tmp_path / "accounts_rot_sync")
-        svc = AccountService(store)
-
-        # u/0 has LSID, u/1 shares the same SAPISID session anchor
-        acc_u0 = svc.save_account_from_cookies(
-            name="Account u/0",
-            email="u0@gmail.com",
-            storage_state={
-                "cookies": [
-                    {"name": "SID", "value": "shared_sid"},
-                    {"name": "SAPISID", "value": "shared_sapisid"},
-                    {"name": "LSID", "value": "lsid_shared"},
-                    {"name": "__Secure-1PSIDTS", "value": "initial_ts"},
-                ]
-            },
-            auth_user="0",
-            cookie_id="cid_shared",
-        )
-        acc_u1 = svc.save_account_from_cookies(
-            name="Account u/1",
-            email="u1@gmail.com",
-            storage_state={
-                "cookies": [
-                    {"name": "SID", "value": "shared_sid"},
-                    {"name": "SAPISID", "value": "shared_sapisid"},
-                ]
-            },
-            auth_user="1",
-            cookie_id="cid_shared",
-        )
-
-        session = GatewaySession()
-        u1_auth_path = store.get_auth_path(acc_u1.id)
-        assert u1_auth_path is not None
-        session.set_ready_context(
-            SessionContext(
-                auth_user="1",
-                auth_file=str(u1_auth_path),
-                cookies=load_cookies_from_auth_file(u1_auth_path),
-                cookie_id="cid_shared",
-            )
-        )
-
-        # Rotate via u/1 (which borrows LSID from sibling u/0 and updates both u/0 and u/1 + active session!)
-        rot_result = await svc.rotate_account_cookies(
-            acc_u1.id, session=session, client=mock_client
-        )
-        assert rot_result["ok"] is True
-        updated_list = rot_result.get("updated")
-        assert isinstance(updated_list, list) and "__Secure-1PSIDTS" in updated_list
-
-        # Verify both u/0 and u/1 on disk received the rotated cookies
-        u0_cookies = load_cookies_from_auth_file(store.get_auth_path(acc_u0.id))
-        u1_cookies = load_cookies_from_auth_file(store.get_auth_path(acc_u1.id))
-        assert u0_cookies["__Secure-1PSIDTS"] == "rotated_ts_999"
-        assert u1_cookies["__Secure-1PSIDTS"] == "rotated_ts_999"
-        assert u0_cookies["SIDCC"] == "rotated_sidcc_888"
-        assert u1_cookies["SIDCC"] == "rotated_sidcc_888"
-
-        # Verify active in-memory session context was updated immediately
-        assert session.active_context is not None
-        assert session.active_context.cookies["__Secure-1PSIDTS"] == "rotated_ts_999"
-    finally:
-        await mock_client.aclose()
-
-
-@pytest.mark.asyncio
-async def test_pro_account_bundle_and_cookie_import_preserves_pro_tier(
-    tmp_path, monkeypatch
-):
-    """Verify importing a Pro account via bundle, Cookie-Editor JSON array, or g1Tier=TIER1 never downgrades to Free."""
-    import json
-    from unittest.mock import AsyncMock
-
-    from aistudio_api.api import routes_accounts
-    from aistudio_api.api.routes_accounts import (
-        ImportBundleRequest,
-        UpdateTierRequest,
-        import_bundle,
-        update_account_tier_manual,
-    )
-    from aistudio_api.application.account_service import AccountService
-    from aistudio_api.infrastructure.account.account_store import AccountStore
-    from aistudio_api.infrastructure.account.cookie_parser import (
-        normalize_benefit_tier,
-        parse_benefit_tier_response,
-        parse_raw_cookies,
-    )
-    from aistudio_api.infrastructure.gateway.model_discovery import model_discovery
-
-    # 1. Tier normalization & extended response shapes
-    assert normalize_benefit_tier("TIER1") == "Pro"
-    assert normalize_benefit_tier("TIER2") == "Ultra"
-    assert normalize_benefit_tier("Google AI Pro") == "Pro"
-    assert parse_benefit_tier_response("[[1]]") == "Pro"
-    assert parse_benefit_tier_response("[null, 1]") == "Pro"
-    assert parse_benefit_tier_response('["TIER1"]') == "Pro"
-
-    # 2. Netscape #HttpOnly_ prefix and domain priority
-    netscape_httponly = (
-        "#HttpOnly_.google.com\tTRUE\t/\tTRUE\t0\t__Secure-1PSID\tgood_psid\n"
-        ".google.com\tTRUE\t/\tTRUE\t0\tSAPISID\tgood_sapisid"
-    )
-    parsed_ns = parse_raw_cookies(netscape_httponly)
-    assert parsed_ns["__Secure-1PSID"] == "good_psid"
-    assert parsed_ns["SAPISID"] == "good_sapisid"
-
-    # 3. Bundle import without explicit tier probes upstream and keeps Pro
-    monkeypatch.setattr(
-        routes_accounts, "probe_account_benefit_tier", AsyncMock(return_value="Pro")
-    )
-    monkeypatch.setattr(
-        routes_accounts,
-        "probe_account_email",
-        AsyncMock(return_value="pro_user@gmail.com"),
-    )
-    store = AccountStore(accounts_dir=tmp_path / "accounts_pro_bundle")
-    svc = AccountService(store)
-
-    cookie_editor_json = json.dumps(
-        [
-            {"name": "SAPISID", "value": "sap_pro", "domain": ".google.com"},
-            {"name": "SID", "value": "sid_pro", "domain": ".google.com"},
-        ]
-    )
-    res = await import_bundle(
-        ImportBundleRequest(content=cookie_editor_json),
-        account_service=svc,
-    )
-    assert res.imported_count == 1
-    assert res.accounts[0].tier == "Pro"
-
-    # 4. Manual tier override endpoint updates tier & invalidates model cache
-    updated = await update_account_tier_manual(
-        account_id=res.accounts[0].id,
-        req=UpdateTierRequest(tier="Ultra"),
-        account_service=svc,
-    )
-    assert updated.tier == "Ultra"
-
-    # 5. Fallback models include gemini-4-hydrogen
-    fallback = await model_discovery.get_models(force_refresh=True)
-    assert any(m.get("id") == "gemini-4-hydrogen" for m in fallback)

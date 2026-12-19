@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 import time
 from pathlib import Path
@@ -45,9 +46,14 @@ async def logging_and_dump_middleware(request: Request, call_next):
     headers_dict = None
     query_dict = None
     req_model: str | None = None
-    if path.startswith("/v1beta/models/"):
-        req_model = path.removeprefix("/v1beta/models/").split(":", 1)[0] or None
-    elif path == "/v1beta/decisions":
+    if path.startswith(("/v1beta/models/", "/v1/models/")):
+        req_model = (
+            path.removeprefix("/v1beta/models/")
+            .removeprefix("/v1/models/")
+            .split(":", 1)[0]
+            or None
+        )
+    elif path in ("/v1beta/decisions", "/v1/decisions"):
         req_model = "gemini-decision-1"
 
     if dump_enabled:
@@ -223,8 +229,7 @@ async def spa_navigation_middleware(
             "/api-keys",
         )
     )
-    is_accounts_spa = request.url.path in ("/accounts", "/accounts/")
-    if is_html_nav and (is_accounts_spa or not is_api) and index_html_path.is_file():
+    if is_html_nav and not is_api and await asyncio.to_thread(index_html_path.is_file):
         response = FileResponse(index_html_path)
         response.headers["Vary"] = "Accept"
         response.headers["Cache-Control"] = (
@@ -234,7 +239,7 @@ async def spa_navigation_middleware(
 
     response = await call_next(request)
 
-    if request.url.path.startswith(("/accounts", "/api/accounts")) or is_html_nav:
+    if request.url.path.startswith("/api/accounts") or is_html_nav:
         existing_vary = response.headers.get("Vary")
         if existing_vary:
             if "Accept" not in [v.strip() for v in existing_vary.split(",")]:

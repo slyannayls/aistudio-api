@@ -20,10 +20,8 @@ from aistudio_api.domain.errors import (
     is_login_redirect_payload,
     is_region_restricted_payload,
 )
-from aistudio_api.infrastructure.account.cookie_parser import (
-    filter_minimal_cookies,
-    get_tier_header_value,
-)
+from aistudio_api.infrastructure.account.benefit_tier import get_tier_header_value
+from aistudio_api.infrastructure.account.cookie_codec import filter_minimal_cookies
 from aistudio_api.infrastructure.gateway.wire_types import (
     AistudioContent,
     encode_wire_base64_str,
@@ -128,7 +126,7 @@ class LocalIpcProofSigner:
         if not cookie_header:
             raise ValueError("Cannot mint proof: cookies are empty")
 
-        g1_tier = get_tier_header_value(tier) or "TIER0"
+        g1_tier = get_tier_header_value(tier) or ""
         normalized_model = model if model.startswith("models/") else f"models/{model}"
 
         payload: dict[str, object] = {

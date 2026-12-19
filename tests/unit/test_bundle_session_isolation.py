@@ -15,10 +15,14 @@ import pytest
 @pytest.fixture(autouse=True)
 def bundle_offline_probes(monkeypatch):
     """Also usable via -p for the adjacent cookie tests' implicit probes."""
-    from aistudio_api.infrastructure.account import cookie_parser
+    from aistudio_api.application import account_import_service
+    from aistudio_api.infrastructure.account import account_prober
 
     probe = AsyncMock(return_value=[])
-    monkeypatch.setattr(cookie_parser, "probe_google_accounts_infinite", probe)
+    monkeypatch.setattr(account_prober, "probe_google_accounts_infinite", probe)
+    monkeypatch.setattr(
+        account_import_service, "probe_google_accounts_infinite", probe
+    )
 
     def forbidden_network(*_args, **_kwargs):
         pytest.fail("Real network access is forbidden in bundle/cookie tests")
@@ -34,15 +38,19 @@ def bundle_offline_probes(monkeypatch):
 
 @pytest.fixture
 def bundle_case(tmp_path, monkeypatch):
-    from aistudio_api.api import routes_accounts
+    from aistudio_api.application import account_import_service
     from aistudio_api.application.account_service import AccountService
     from aistudio_api.infrastructure.account.account_store import AccountStore
 
     monkeypatch.setattr(
-        routes_accounts, "probe_account_email", AsyncMock(return_value=None)
+        account_import_service,
+        "probe_account_email",
+        AsyncMock(return_value=None),
     )
     monkeypatch.setattr(
-        routes_accounts, "probe_account_benefit_tier", AsyncMock(return_value="Free")
+        account_import_service,
+        "probe_account_benefit_tier",
+        AsyncMock(return_value="Free"),
     )
     store = AccountStore(accounts_dir=tmp_path / "bundle-accounts")
     service = AccountService(store)
@@ -72,7 +80,7 @@ async def _import_items(bundle_case, items):
 
 
 def _cookies(store, account_id):
-    from aistudio_api.infrastructure.account.cookie_parser import (
+    from aistudio_api.infrastructure.account.credential_cache import (
         load_cookies_from_auth_file,
     )
 
